@@ -1,0 +1,53 @@
+name: Publicar GloboTV no launcher
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'publicar/GloboTV_*_Teste_Setup.exe'
+      - '.github/workflows/launcher.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+concurrency:
+  group: globotv-launcher
+  cancel-in-progress: false
+
+jobs:
+  publicar:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validar o instalador e publicar a nova versão
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(publicar/GloboTV_*_Teste_Setup.exe)
+          if (( ${#files[@]} == 0 )); then echo 'Aguardando o primeiro instalador.'; exit 0; fi
+          f=$(printf '%s\n' "${files[@]}" | sort -V | tail -1)
+          [[ "$f" =~ ^publicar/GloboTV_([0-9]+\.[0-9]+\.[0-9]+)_Teste_Setup\.exe$ ]]
+          v=${BASH_REMATCH[1]}
+          tag="v$v"
+          [[ -f "$f" && ! -L "$f" && $(head -c2 "$f") == MZ ]]
+          hash=$(sha256sum "$f" | cut -d' ' -f1)
+          if [[ "$v" == 1.0.9 ]]; then
+            [[ "$hash" == 315bf0ee8a37e083545267e4f2e33f9f8a22349371ca92d6df03c16f818ae3c2 ]]
+          fi
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          if grep -Fxq "$tag" <<<"$tags"; then echo "$tag já existe."; exit 0; fi
+          top=$(printf '%s\n' "$tags" "$tag" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          [[ "$top" == "$tag" ]] || { echo 'Versão antiga. Publicação ignorada.'; exit 0; }
+          notes="GloboTV $v para PES 2021 • Versão de teste. Instalador completo."
+          if [[ "$v" == 1.0.9 ]]; then
+            notes+=" Relógio mais fino, faixa verde-água do Palmeiras e contador separado de acréscimos."
+          fi
+          gh release create "$tag" "$f" --target "$GITHUB_SHA" --latest --title "GloboTV $v | Teste" --notes "$notes"$'\n\n'"SHA-256 do instalador — $hash"
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$RUNNER_TEMP/latest.json"
+          jq -e --arg t "$tag" --arg n "${f##*/}" --argjson s "$(stat -c%s "$f")" '.tag_name==$t and any(.assets[]; .name==$n and .state=="uploaded" and .size==$s)' "$RUNNER_TEMP/latest.json"
